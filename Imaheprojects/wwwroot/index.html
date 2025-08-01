@@ -26,18 +26,20 @@
     <script src="_framework/blazor.webview.js" autostart="false"></script>
 
     <script>
-      window.triggerFileInputClick = function (element) {
-        if (element) element.click();
-      }
-      
-      window.scrollToElement = function (elementId) {
-        const element = document.getElementById(elementId);
-        if (element) {
-          element.scrollIntoView({ behavior: 'smooth' });
+        // Existing helper
+        window.triggerFileInputClick = function (element) {
+            if (element) element.click();
         }
-      }
+
+        window.scrollToElement = function (elementId) {
+            const element = document.getElementById(elementId);
+            if (element) {
+                element.scrollIntoView({ behavior: 'smooth' });
+            }
+        }
+
+        // The window.pickFolder function has been removed.
     </script>
 
 </body>
-
 </html>

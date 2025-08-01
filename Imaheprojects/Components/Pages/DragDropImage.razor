@@ -1,12 +1,14 @@
 @using Microsoft.AspNetCore.Components
 @using System.Text.Json
 @using System.IO
-@inject HttpClient Http
+@using CommunityToolkit.Maui.Storage
+@using Imahe
+@using System.Diagnostics
+@using System.Threading
 
 <div class="image-upload-main-layout">
-    <!-- Left: Large Preview -->
     <div class="image-large-preview-panel">
-        @if (imagePreviews.Count > 0)
+        @if (imagePreviews.Count > 0 && selectedIndex < imagePreviews.Count)
         {
             <div class="image-large-preview-card">
                 <img src="@imagePreviews[selectedIndex].ImageDataUrl" alt="@imagePreviews[selectedIndex].FileName" class="image-large-preview-img" />
@@ -16,8 +18,8 @@
                     @if (imagePreviews[selectedIndex].ClassificationResult != null)
                     {
                         <div class="classification-details">
-                            <div class="details-summary @GetSummaryClass(imagePreviews[selectedIndex].ClassificationResult.Label)">
-                                @imagePreviews[selectedIndex].ClassificationResult.GetDetailsSummary()
+                            <div class="details-summary @GetSummaryClass(imagePreviews[selectedIndex].ClassificationResult?.Label)">
+                                @imagePreviews[selectedIndex].ClassificationResult?.GetDetailsSummary()
                             </div>
                         </div>
                     }
@@ -32,377 +34,480 @@
             </div>
         }
     </div>
-
-    <!-- Right: Processing Controls & Thumbnails -->
     <div class="image-upload-side-panel">
         <div class="image-upload-header">
             <h2 class="image-upload-title">Process Folder Images</h2>
-            <p class="image-upload-desc">Enter input and output folder paths to process and organize images. Supported formats: JPG, PNG, GIF, BMP, WEBP. Max 10MB per file.</p>
+            <p class="image-upload-desc">Select input and output folders to process and organize images.</p>
             <div class="folder-selection">
-                <label>Input Folder:</label>
-                <input type="text" @bind="inputFolderPath" placeholder="Enter input folder (e.g., C:\Users\ADMIN\Desktop\testImage)" />
+                <label><strong>Input Folder:</strong></label><br />
+                <button class="btn btn-primary" @onclick="SelectInputFolder" disabled="@isProcessingAny">Choose Input Folder</button>
+                <code class="folder-path-display">@inputFolderPath</code>
             </div>
             <div class="folder-selection">
-                <label>Output Folder:</label>
-                <input type="text" @bind="outputFolderPath" placeholder="Enter output folder (e.g., C:\Users\ADMIN\Desktop\Output)" />
+                <label><strong>Output Folder:</strong></label><br />
+                <button class="btn btn-primary" @onclick="SelectOutputFolder" disabled="@isProcessingAny">Choose Output Folder</button>
+                <code class="folder-path-display">@outputFolderPath</code>
             </div>
             @if (!string.IsNullOrEmpty(outputFolderPath))
             {
-                <p class="folder-info">Output subfolders will be created at:<br />@Path.Combine(outputFolderPath, "Good")<br />@Path.Combine(outputFolderPath, "Bad")</p>
+                <p class="folder-info">Output subfolders will be created at:<br />@Path.Combine(outputFolderPath, "Landscape")<br />@Path.Combine(outputFolderPath, "Portrait")</p>
             }
             <button class="process-btn" @onclick="StartProcessing" disabled="@(string.IsNullOrEmpty(inputFolderPath) || string.IsNullOrEmpty(outputFolderPath) || isProcessingAny)">▶ Start Processing</button>
-            <div class="progress-bar">
-                Processed: @processedCount / @totalFiles
-                <progress value="@processedCount" max="@totalFiles"></progress>
-            </div>
-        </div>
 
+            <div class="progress-container">
+                <div class="progress-bar-custom" style="width: @(totalFiles > 0 ? (processedCount * 100 / totalFiles) : 0)%"></div>
+                <span class="progress-label">@processedCount / @totalFiles</span>
+            </div>
+
+            @if (!string.IsNullOrEmpty(formattedDuration))
+            {
+                <div class="duration-display">
+                    <strong>@formattedDuration</strong>
+                </div>
+            }
+
+            @if (!isProcessingAny && processedCount > 0 && processedCount == totalFiles)
+            {
+                <button class="btn btn-success view-results-btn" @onclick="OpenOutputFolder">
+                    📂 View Results
+                </button>
+            }
+
+        </div>
+        <div class="alert-container">
+            @if (!string.IsNullOrEmpty(errorMessage))
+            {
+                <div class="alert alert-danger" @onclick="ClearError" style="cursor: pointer;">
+                    <div class="alert-content">
+                        <div class="alert-icon">⚠️</div>
+                        <div class="alert-text"><strong>Error:</strong> @errorMessage</div>
+                        <span class="alert-close" title="Dismiss">×</span>
+                    </div>
+                </div>
+            }
+            @if (showNotification)
+            {
+                <div class="alert alert-warning">
+                    <div class="alert-content">
+                        <div class="alert-icon">⏳</div>
+                        <div class="alert-text"><strong>Processing in progress...</strong></div>
+                    </div>
+                </div>
+            }
+        </div>
         @if (imagePreviews.Count > 0)
         {
-            <Virtualize Items="imagePreviews" Context="preview" OverscanCount="10">
-                <div class="image-thumbnail-card @(selectedIndex == imagePreviews.IndexOf(preview) ? "selected" : "") @(preview.HasError ? "error" : "")" @onclick="() => SelectPreview(imagePreviews.IndexOf(preview))">
-                    <img src="@preview.ImageDataUrl" alt="@preview.FileName" class="image-thumbnail-img" />
-                    @if (preview.IsProcessing)
-                    {
-                        <div class="processing-overlay">
-                            <div class="processing-spinner"></div>
-                            <span>Processing...</span>
-                        </div>
-                    }
-                    @if (preview.HasError)
-                    {
-                        <div class="error-overlay">
-                            <div class="error-icon">⚠️</div>
-                            <span>@preview.ErrorMessage</span>
-                        </div>
-                    }
-                    @if (preview.ClassificationResult != null && !preview.HasError)
-                    {
-                        <div class="classification-badge @GetBadgeClass(preview.ClassificationResult.Label)">
-                            @preview.ClassificationResult.Label
-                        </div>
-                    }
-                </div>
-            </Virtualize>
-        }
-        @if (!string.IsNullOrEmpty(errorMessage))
-        {
-            <div class="alert alert-danger">
-                <div class="alert-content">
-                    <div class="alert-icon">⚠️</div>
-                    <div class="alert-text">
-                        <strong>Error:</strong> @errorMessage
+            <div class="thumbnail-scroll-box">
+                <Virtualize Items="imagePreviews" Context="preview" OverscanCount="10">
+                    <div class="image-thumbnail-card @(selectedIndex == imagePreviews.IndexOf(preview) ? "selected" : "") @(preview.HasError ? "error" : "")" @onclick="() => SelectPreview(imagePreviews.IndexOf(preview))">
+                        <img src="@preview.ImageDataUrl" alt="@preview.FileName" class="image-thumbnail-img" />
+                        @if (preview.IsProcessing)
+                        {
+                            <div class="processing-overlay"><div class="processing-spinner"></div></div>
+                        }
+                        else if (preview.HasError)
+                        {
+                            <div class="error-overlay"><div class="error-icon">⚠️</div><span>@preview.ErrorMessage</span></div>
+                        }
+                        else if (preview.ClassificationResult != null)
+                        {
+                            <div class="classification-badge @GetBadgeClass(preview.ClassificationResult?.Label)">
+                                @preview.ClassificationResult?.Label
+                            </div>
+                        }
                     </div>
-                    <button @onclick="ClearError" class="alert-close" title="Dismiss">×</button>
-                </div>
+                </Virtualize>
             </div>
         }
     </div>
 </div>
 
+<style>
+    .thumbnail-scroll-box {
+        height: 300px;
+        overflow-y: auto;
+        border: 1px solid #ccc;
+        padding: 10px;
+        flex-grow: 1;
+    }
+
+    .alert-container {
+        margin-bottom: 10px;
+        text-align: left;
+    }
+
+    .alert-close {
+        cursor: pointer;
+    }
+
+    .duration-display {
+        font-size: 0.9em;
+        color: #333;
+        margin-top: 8px;
+        text-align: center;
+    }
+
+    .folder-path-display {
+        display: block;
+        background-color: #f4f4f4;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+        padding: 6px 10px;
+        margin-top: 5px;
+        font-family: monospace;
+        word-wrap: break-word;
+        min-height: 1.5em;
+    }
+
+    .progress-container {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 25px;
+        background-color: #e0e0e0;
+        border-radius: 8px;
+        margin-top: 15px;
+        box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.2);
+    }
+
+    .progress-bar-custom {
+        position: absolute;
+        top: 0;
+        left: 0;
+        height: 100%;
+        background-image: linear-gradient(45deg, #007bff, #0056b3);
+        border-radius: 8px;
+        transition: width 0.4s ease-in-out;
+    }
+
+    .progress-label {
+        position: relative;
+        color: #333;
+        font-weight: bold;
+        text-shadow: 0 0 3px white, 0 0 3px white;
+    }
+
+    .view-results-btn {
+        margin-top: 10px;
+        width: 100%;
+    }
+
+    /* --- NEW/FIXED STYLES FOR BADGES --- */
+    .classification-badge {
+        position: absolute;
+        bottom: 5px;
+        right: 5px;
+        padding: 4px 10px;
+        border-radius: 12px;
+        font-size: 0.85em;
+        font-weight: bold;
+        color: white;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+    }
+
+    .badge-good {
+        background-color: #28a745;
+    }
+    /* Green */
+    .badge-bad {
+        background-color: #dc3545;
+    }
+    /* Red */
+    .badge-duplicate {
+        background-color: #ffc107; /* Yellow */
+        color: #212529; /* Dark text for contrast */
+    }
+
+    .badge-closed-eye {
+        background-color: #17a2b8;
+    }
+    /* Teal/Info Blue */
+    .badge-default {
+        background-color: #6c757d;
+    }
+    /* Gray */
+
+
+    /* --- NEW STYLES FOR SUMMARY DETAILS --- */
+    .details-summary {
+        padding: 6px 10px;
+        border-radius: 5px;
+        margin-top: 5px;
+        font-weight: bold;
+        text-align: center;
+    }
+
+        .details-summary.good {
+            background-color: #e9f5ec;
+            color: #28a745;
+        }
+
+        .details-summary.bad {
+            background-color: #fbebed;
+            color: #dc3545;
+        }
+
+        .details-summary.duplicate {
+            background-color: #fff8e1;
+            color: #ff9a00;
+        }
+
+        .details-summary.closed-eye {
+            background-color: #e7f6f8;
+            color: #17a2b8;
+        }
+
+</style>
+
 @code {
+    [Inject] private IJSRuntime JS { get; set; } = default!;
+    [Inject] private HttpClient Http { get; set; } = default!;
+    [Inject] private AppState AppState { get; set; } = default!;
+
     private string inputFolderPath = "";
     private string outputFolderPath = "";
     private List<ImagePreview> imagePreviews = new();
-    private List<string> filePaths = new();
-    private List<ClassificationResult> uploadResults = new();
     private string errorMessage = "";
     private bool isProcessingAny = false;
+    private bool showNotification = false;
     private int selectedIndex = 0;
     private int processedCount = 0;
     private int totalFiles = 0;
-    private const long MaxFileSize = 10 * 1024 * 1024; // 10MB limit
-    private readonly string[] AllowedExtensions = { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp" };
-    private readonly string[] ClassificationFolders = { "Good", "Bad" }; // Excluding Duplicate
+    private const long MaxFileSize = 1L * 1024 * 1024 * 1024; // 1GB
 
-    public class ImagePreview
+    private Stopwatch processingStopwatch = new Stopwatch();
+    private string formattedDuration = "";
+
+    private readonly string[] AllowedExtensions = { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp" };
+    private readonly string[] ClassificationFolders = { "Good", "Bad", "Duplicate", "Closed Eye" };
+
+    #region Core Logic
+    private async Task SelectInputFolder()
     {
-        public string ImageDataUrl { get; set; } = "";
-        public ClassificationResult? ClassificationResult { get; set; }
-        public bool IsProcessing { get; set; }
-        public bool HasError { get; set; }
-        public string FileName { get; set; } = "";
-        public long FileSize { get; set; }
-        public string ErrorMessage { get; set; } = "";
+        try
+        {
+            var result = await FolderPicker.Default.PickAsync(CancellationToken.None);
+            if (result.IsSuccessful && result.Folder != null)
+            {
+                inputFolderPath = result.Folder.Path;
+                errorMessage = "";
+            }
+        }
+        catch (Exception ex) { errorMessage = $"Error selecting folder: {ex.Message}"; }
+        await InvokeAsync(StateHasChanged);
     }
 
-    public class ClassificationResult
+    private async Task SelectOutputFolder()
     {
-        public string Status { get; set; } = "";
-        public string Label { get; set; } = "";
-        public JsonElement Details { get; set; }
-
-        public string GetDetailsString()
+        try
         {
-            if (Details.ValueKind == JsonValueKind.String)
+            var result = await FolderPicker.Default.PickAsync(CancellationToken.None);
+            if (result.IsSuccessful && result.Folder != null)
             {
-                return Details.GetString() ?? "";
+                outputFolderPath = result.Folder.Path;
+                errorMessage = "";
             }
-            else if (Details.ValueKind == JsonValueKind.Object)
-            {
-                try
-                {
-                    return JsonSerializer.Serialize(Details, new JsonSerializerOptions { WriteIndented = true });
-                }
-                catch
-                {
-                    return Details.ToString();
-                }
-            }
-            return Details.ToString();
         }
-
-        public string GetDetailsSummary()
-        {
-            if (Details.ValueKind == JsonValueKind.Object)
-            {
-                try
-                {
-                    switch (Label.ToLower())
-                    {
-                        case "bad":
-                            var badSummary = "";
-                            if (Details.TryGetProperty("reason", out var reason))
-                            {
-                                badSummary = reason.GetString() ?? "Low quality image";
-                            }
-                            if (Details.TryGetProperty("sharpness", out var sharpness) && 
-                                Details.TryGetProperty("exposure", out var exposure))
-                            {
-                                if (!string.IsNullOrEmpty(badSummary))
-                                    badSummary += $" (Sharpness: {sharpness.GetDouble():F1}, Exposure: {exposure.GetDouble():F1})";
-                                else
-                                    badSummary = $"Sharpness: {sharpness.GetDouble():F1}, Exposure: {exposure.GetDouble():F1}";
-                            }
-                            return string.IsNullOrEmpty(badSummary) ? "Low quality image" : badSummary;
-                        case "good":
-                            if (Details.TryGetProperty("sharpness", out var goodSharpness) && 
-                                Details.TryGetProperty("exposure", out var goodExposure))
-                                return $"✅ Good quality (Sharpness: {goodSharpness.GetDouble():F1}, Exposure: {goodExposure.GetDouble():F1})";
-                            return "✅ Good quality image";
-                        case "duplicate":
-                            if (Details.TryGetProperty("message", out var message))
-                                return $"🔄 {message.GetString() ?? "Duplicate detected"}";
-                            return "🔄 Duplicate detected";
-                        default:
-                            return "Image analyzed";
-                    }
-                }
-                catch
-                {
-                    return "Image analyzed";
-                }
-            }
-            return Details.ToString();
-        }
+        catch (Exception ex) { errorMessage = $"Error selecting folder: {ex.Message}"; }
+        await InvokeAsync(StateHasChanged);
     }
 
     private async Task StartProcessing()
     {
         if (string.IsNullOrWhiteSpace(inputFolderPath) || string.IsNullOrWhiteSpace(outputFolderPath))
         {
-            errorMessage = "Please enter valid input and output folder paths.";
-            StateHasChanged();
+            errorMessage = "Please select valid input and output folders.";
             return;
         }
 
+        formattedDuration = "";
+        processingStopwatch.Restart();
+        AppState.SetIsProcessing(true);
+
+        try { await Http.PostAsync("http://localhost:8000/clear-state/", null); }
+        catch (Exception ex) { errorMessage = $"Could not reset server cache: {ex.Message}"; }
+
         isProcessingAny = true;
+        showNotification = true;
         processedCount = 0;
         imagePreviews.Clear();
-        uploadResults.Clear();
-        filePaths.Clear();
-        StateHasChanged();
+        selectedIndex = 0;
+        await InvokeAsync(StateHasChanged);
 
         try
         {
-            // Validate input folder
-            if (!Directory.Exists(inputFolderPath))
-            {
-                errorMessage = "Input folder does not exist.";
-                isProcessingAny = false;
-                StateHasChanged();
-                return;
-            }
-
-            // Create output subfolders
-            Directory.CreateDirectory(outputFolderPath);
-            foreach (var folder in ClassificationFolders)
-            {
-                Directory.CreateDirectory(Path.Combine(outputFolderPath, folder));
-            }
-
-            // List image files in the input folder
-            filePaths = Directory.GetFiles(inputFolderPath)
+            var filePaths = Directory.GetFiles(inputFolderPath)
                 .Where(f => AllowedExtensions.Contains(Path.GetExtension(f).ToLowerInvariant()))
                 .ToList();
             totalFiles = filePaths.Count;
+
             if (totalFiles == 0)
             {
                 errorMessage = "No valid images found in the input folder.";
-                isProcessingAny = false;
-                StateHasChanged();
-                return;
             }
-
-            // Process files one by one
-            await ProcessFilesSequentially();
+            else
+            {
+                await ProcessFilesConcurrently(filePaths, AppState.ProcessingCancellationTokenSource!.Token);
+            }
         }
-        catch (Exception ex)
+        catch (OperationCanceledException)
         {
-            errorMessage = $"Error accessing folders: {ex.Message}";
+            errorMessage = "Processing was canceled.";
         }
+        catch (Exception ex) { errorMessage = $"An error occurred during processing: {ex.Message}"; }
         finally
         {
+            processingStopwatch.Stop();
+            var elapsed = processingStopwatch.Elapsed;
+            formattedDuration = $"Total Time: {elapsed:mm\\:ss\\.fff}";
+
+            AppState.SetIsProcessing(false);
             isProcessingAny = false;
-            StateHasChanged();
+            showNotification = false;
+            await InvokeAsync(StateHasChanged);
         }
     }
 
-    private async Task ProcessFilesSequentially()
+    private async Task ProcessFilesConcurrently(List<string> filePaths, CancellationToken cancellationToken)
     {
+        var landscapeFolder = Path.Combine(outputFolderPath, "Landscape");
+        var portraitFolder = Path.Combine(outputFolderPath, "Portrait");
+
+        var parallelOptions = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Environment.ProcessorCount,
+            CancellationToken = cancellationToken
+        };
+
         foreach (var filePath in filePaths)
         {
-            var fileName = Path.GetFileName(filePath);
+            var fileInfo = new FileInfo(filePath);
+            imagePreviews.Add(new ImagePreview { FileName = Path.GetFileName(filePath), FileSize = fileInfo.Length });
+        }
+        await InvokeAsync(StateHasChanged);
+
+        await Parallel.ForEachAsync(imagePreviews, parallelOptions, async (preview, token) =>
+        {
+            var filePath = Path.Combine(inputFolderPath, preview.FileName);
             var fileInfo = new FileInfo(filePath);
 
-            // Skip files over 10MB silently
-            if (fileInfo.Length > MaxFileSize)
-            {
-                processedCount++;
-                StateHasChanged();
-                continue;
-            }
-
-            var preview = new ImagePreview { FileName = fileName, FileSize = fileInfo.Length, IsProcessing = true };
-            imagePreviews.Add(preview);
-            StateHasChanged();
+            preview.IsProcessing = true;
+            await InvokeAsync(StateHasChanged);
 
             try
             {
-                // Send to backend with proper stream disposal
-                ClassificationResult result;
-                using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                if (fileInfo.Length > MaxFileSize)
                 {
-                    var content = new MultipartFormDataContent();
-                    var fileContent = new StreamContent(stream);
-                    var extension = Path.GetExtension(fileName).TrimStart('.').ToLower();
-                    fileContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue($"image/{extension}");
-                    content.Add(fileContent, "file", fileName);
-                    var response = await Http.PostAsync("http://localhost:8000/upload-image/", content);
-                    result = response.IsSuccessStatusCode
-                        ? await response.Content.ReadFromJsonAsync<ClassificationResult>()
-                        : new ClassificationResult 
-                        { 
-                            Label = "Error", 
-                            Details = JsonSerializer.SerializeToElement($"Upload failed: {response.StatusCode}") 
-                        };
-                    preview.ClassificationResult = result ?? new ClassificationResult 
-                    { 
-                        Label = "Error", 
-                        Details = JsonSerializer.SerializeToElement("Invalid response") 
-                    };
-                    uploadResults.Add(preview.ClassificationResult);
+                    throw new Exception("File size exceeds 1GB limit.");
                 }
 
-                // Fetch preview from backend
-                preview.ImageDataUrl = $"http://localhost:8000/static/images/{Uri.EscapeDataString(fileName)}";
+                var fileBytes = await File.ReadAllBytesAsync(filePath, token);
+                using var content = new MultipartFormDataContent();
+                using var byteArrayContent = new ByteArrayContent(fileBytes);
+                var extension = Path.GetExtension(preview.FileName).TrimStart('.').ToLower();
+                byteArrayContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue($"image/{extension}");
+                content.Add(byteArrayContent, "file", preview.FileName);
 
-                // Move file to appropriate subfolder with retry logic
-                if (!preview.HasError && preview.ClassificationResult.Label is "Good" or "Bad")
+                var response = await Http.PostAsync("http://localhost:8000/upload-image/", content, token);
+
+                preview.ClassificationResult = response.IsSuccessStatusCode
+                    ? await response.Content.ReadFromJsonAsync<ClassificationResult>(cancellationToken: token)
+                    : new ClassificationResult { Label = "Error", Details = JsonDocument.Parse($"{{\"message\":\"Upload failed: {response.ReasonPhrase}\"}}").RootElement };
+
+                preview.ImageDataUrl = $"http://localhost:8000/static/images/{Uri.EscapeDataString(preview.FileName)}";
+
+                if (preview.ClassificationResult != null && !string.IsNullOrEmpty(preview.ClassificationResult.Label) && ClassificationFolders.Contains(preview.ClassificationResult.Label))
                 {
-                    var destinationFolder = Path.Combine(outputFolderPath, preview.ClassificationResult.Label);
-                    var destinationPath = Path.Combine(destinationFolder, fileName);
+                    (int width, int height) = GetImageDimensionsFromBytes(fileBytes);
+                    string orientation = width >= height ? "Landscape" : "Portrait";
+                    var destinationFolder = Path.Combine(orientation == "Landscape" ? landscapeFolder : portraitFolder, preview.ClassificationResult.Label);
+                    Directory.CreateDirectory(destinationFolder);
+                    var destinationPath = Path.Combine(destinationFolder, preview.FileName);
                     if (File.Exists(destinationPath))
                     {
-                        // Handle filename conflicts
-                        var baseName = Path.GetFileNameWithoutExtension(fileName);
-                        var extensionWithDot = Path.GetExtension(fileName);
-                        destinationPath = Path.Combine(destinationFolder, $"{baseName}_{DateTime.Now.Ticks}{extensionWithDot}");
+                        var baseName = Path.GetFileNameWithoutExtension(preview.FileName);
+                        var ext = Path.GetExtension(preview.FileName);
+                        destinationPath = Path.Combine(destinationFolder, $"{baseName}_{DateTime.Now.Ticks}{ext}");
                     }
-
-                    bool moved = false;
-                    for (int attempt = 0; attempt < 3 && !moved; attempt++)
-                    {
-                        try
-                        {
-                            File.Move(filePath, destinationPath);
-                            moved = true;
-                        }
-                        catch (IOException ex) when (ex.Message.Contains("being used by another process"))
-                        {
-                            if (attempt < 2)
-                            {
-                                await Task.Delay(1000); // Wait 1 second before retry
-                            }
-                            else
-                            {
-                                preview.HasError = true;
-                                preview.ErrorMessage = $"Failed to move file: {ex.Message}";
-                            }
-                        }
-                    }
-                }
-                else if (preview.ClassificationResult.Label == "Duplicate")
-                {
-                    // Skip moving Duplicate images
-                    preview.ErrorMessage = "Duplicate image not moved.";
+                    File.Move(filePath, destinationPath);
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 preview.HasError = true;
                 preview.ErrorMessage = ex.Message;
-                preview.ClassificationResult = new ClassificationResult 
-                { 
-                    Label = "Error", 
-                    Details = JsonSerializer.SerializeToElement(ex.Message) 
-                };
             }
             finally
             {
                 preview.IsProcessing = false;
-                processedCount++;
-                StateHasChanged();
+                Interlocked.Increment(ref processedCount);
+                await InvokeAsync(StateHasChanged);
             }
+        });
+    }
+    #endregion
+
+    #region Helper Methods
+    private (int width, int height) GetImageDimensionsFromBytes(byte[] imageBytes)
+    {
+        try
+        {
+            using var ms = new MemoryStream(imageBytes);
+            using var image = System.Drawing.Image.FromStream(ms);
+            return (image.Width, image.Height);
+        }
+        catch { return (0, 0); }
+    }
+
+    private void OpenOutputFolder()
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(outputFolderPath) || !Directory.Exists(outputFolderPath))
+            {
+                errorMessage = "Output folder does not exist or is not specified.";
+                return;
+            }
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = outputFolderPath,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Could not open folder: {ex.Message}";
         }
     }
 
-    private void SelectPreview(int index)
-    {
-        selectedIndex = index;
-        StateHasChanged();
-    }
+    private void SelectPreview(int index) => selectedIndex = index;
+    private void ClearError() => errorMessage = "";
+    private void DismissNotification() => showNotification = false;
 
-    private void ClearError()
+    private string GetSummaryClass(string? label) => label?.ToLower() switch
     {
-        errorMessage = "";
-        StateHasChanged();
-    }
+        "good" => "good",
+        "bad" => "bad",
+        "duplicate" => "duplicate",
+        "closed eye" => "closed-eye",
+        _ => ""
+    };
 
-    private string GetSummaryClass(string label)
+    private string GetBadgeClass(string? label) => label?.ToLower() switch
     {
-        return label.ToLower() switch
-        {
-            "good" => "good",
-            "bad" => "bad",
-            "duplicate" => "duplicate",
-            _ => ""
-        };
-    }
-
-    private string GetBadgeClass(string label)
-    {
-        return label.ToLower() switch
-        {
-            "good" => "badge-good",
-            "bad" => "badge-bad",
-            "duplicate" => "badge-duplicate",
-            _ => "badge-default"
-        };
-    }
+        "good" => "badge-good",
+        "bad" => "badge-bad",
+        "duplicate" => "badge-duplicate",
+        "closed eye" => "badge-closed-eye",
+        _ => "badge-default"
+    };
 
     private string FormatFileSize(long bytes)
     {
+        if (bytes < 0) return "0 B";
         string[] sizes = { "B", "KB", "MB", "GB" };
         int order = 0;
         double size = bytes;
@@ -413,4 +518,5 @@
         }
         return $"{size:0.##} {sizes[order]}";
     }
+    #endregion
 }
